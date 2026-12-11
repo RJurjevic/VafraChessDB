@@ -12,66 +12,139 @@ internal static class PgnParser
     public static IEnumerable<PgnGame> ReadGames(Stream source)
     {
         using var reader = new RawLineReader(source);
-        var current = new StringBuilder();
-        var pendingBlank = new StringBuilder();
-        var tags = new List<PgnTag>();
-        var hasMovetext = false;
-        var ordinal = 0;
-        string? line;
+        using var current = new MemoryStream(4096);
 
-        while ((line = reader.ReadLine()) is not null)
+        var hasMovetext = false;
+        var inComment = false;
+        var variationDepth = 0;
+        var ordinal = 0;
+
+        ReadOnlyMemory<byte>? line;
+
+        while ((line = reader.ReadLineBytes()).HasValue)
         {
-            var parseLine = line.StartsWith('\uFEFF') ? line[1..] : line;
-            var content = parseLine.TrimEnd('\r', '\n');
+            var bytes = line.Value;
+            var content = Encoding.Latin1.GetString(bytes.Span)
+                .TrimEnd('\r', '\n');
+
             var isBlank = string.IsNullOrWhiteSpace(content);
-            var match = isBlank ? Match.Empty : TagRegex.Match(content);
-            var isTag = match.Success;
+            var isTag = !isBlank &&
+                !inComment &&
+                variationDepth == 0 &&
+                TagRegex.IsMatch(content);
 
             if (isTag && current.Length > 0 && hasMovetext)
             {
-                current.Append(pendingBlank);
-                yield return Build(++ordinal, current, tags);
-                current.Clear();
-                pendingBlank.Clear();
-                tags.Clear();
+                yield return Build(++ordinal, current);
+
+                current.SetLength(0);
                 hasMovetext = false;
+                inComment = false;
+                variationDepth = 0;
             }
 
-            if (isBlank)
-            {
-                if (current.Length > 0)
-                    pendingBlank.Append(line);
+            if (current.Length == 0 && isBlank)
                 continue;
-            }
 
-            if (pendingBlank.Length > 0)
-            {
-                current.Append(pendingBlank);
-                pendingBlank.Clear();
-            }
+            current.Write(bytes.Span);
 
-            current.Append(line);
-            if (isTag)
-            {
-                var value = UnescapeTag(match.Groups["value"].Value);
-                tags.Add(new PgnTag(tags.Count, match.Groups["name"].Value, value));
-            }
-            else
+            if (!isTag && !isBlank && !content.StartsWith('%'))
             {
                 hasMovetext = true;
+
+                UpdateMovetextState(
+                    content,
+                    ref inComment,
+                    ref variationDepth);
             }
         }
 
         if (current.Length > 0)
+            yield return Build(++ordinal, current);
+    }
+
+    private static PgnGame Build(int ordinal, MemoryStream raw)
+    {
+        var text = PgnEncoding.Decode(
+            raw.GetBuffer().AsSpan(0, checked((int)raw.Length)),
+            out var usedFallback);
+
+        var tags = ExtractTags(text);
+
+        return new PgnGame(ordinal, text, tags)
         {
-            current.Append(pendingBlank);
-            yield return Build(++ordinal, current, tags);
+            UsedEncodingFallback = usedFallback
+        };
+    }
+
+    private static IReadOnlyList<PgnTag> ExtractTags(string text)
+    {
+        var tags = new List<PgnTag>();
+
+        using var reader = new StringReader(text);
+
+        string? line;
+
+        while ((line = reader.ReadLine()) is not null)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+
+            if (line.StartsWith('%'))
+                continue;
+
+            var match = TagRegex.Match(line);
+
+            if (!match.Success)
+                break;
+
+            var name = match.Groups["name"].Value;
+            var value = UnescapeTag(match.Groups["value"].Value);
+
+            tags.Add(new PgnTag(tags.Count, name, value));
+        }
+
+        return tags;
+    }
+
+    private static void UpdateMovetextState(
+        string line,
+        ref bool inComment,
+        ref int variationDepth)
+    {
+        foreach (var character in line)
+        {
+            if (inComment)
+            {
+                if (character == '}')
+                    inComment = false;
+
+                continue;
+            }
+
+            switch (character)
+            {
+                case '{':
+                    inComment = true;
+                    break;
+
+                case ';':
+                    return;
+
+                case '(':
+                    variationDepth++;
+                    break;
+
+                case ')':
+                    if (variationDepth > 0)
+                        variationDepth--;
+
+                    break;
+            }
         }
     }
 
-    private static PgnGame Build(int ordinal, StringBuilder raw, IReadOnlyList<PgnTag> tags) =>
-        new(ordinal, raw.ToString(), tags.ToArray());
-
     private static string UnescapeTag(string value) =>
-        Regex.Replace(value, "\\\\([\\\\\"])", "$1", RegexOptions.CultureInvariant);
+        Regex.Replace(value, "\\\\([\\\\\"])", "$1",
+            RegexOptions.CultureInvariant);
 }
