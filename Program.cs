@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 
 namespace VafraChessDB;
 
@@ -13,6 +14,33 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 1 && args[0] == "--sqlite-test")
+            {
+                using var connection = new SqliteConnection("Data Source=:memory:");
+                connection.Open();
+
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT sqlite_version();";
+
+                Console.WriteLine($"SQLite version: {command.ExecuteScalar()}");
+
+                command.CommandText = "CREATE TABLE Test (Id INTEGER PRIMARY KEY, Value TEXT NOT NULL);";
+                command.ExecuteNonQuery();
+
+                command.CommandText = "INSERT INTO Test (Value) VALUES ($value);";
+                command.Parameters.AddWithValue("$value", "VafraChessDB");
+                command.ExecuteNonQuery();
+
+                command.Parameters.Clear();
+                command.CommandText = "SELECT Value FROM Test WHERE Id = 1;";
+
+                if (!string.Equals(command.ExecuteScalar() as string, "VafraChessDB", StringComparison.Ordinal))
+                    throw new InvalidOperationException("SQLite runtime test failed.");
+
+                Console.WriteLine("Microsoft.Data.Sqlite runtime test passed.");
+                return 0;
+            }
+
             if (args.Length == 1 && args[0] == "--self-test")
                 return SelfTest.Run();
 
