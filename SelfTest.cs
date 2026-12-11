@@ -20,11 +20,13 @@ internal static class SelfTest
         {
             TestDatabase(root);
             TestFileSafety(root);
+            TestFullPlayerSearch(root);
 
             Console.WriteLine(
                 "Self-test passed: name normalization, character encoding, " +
                 "PGN parsing, database creation, metadata preservation, " +
-                "search, PGN export, overwrite protection and file safety.");
+                "search, PGN export, overwrite protection, file safety " +
+                "and full-player search.");
 
             return 0;
         }
@@ -592,6 +594,277 @@ internal static class SelfTest
             "file safety temporary file cleanup");
 
         Console.WriteLine("File safety regression tests passed.");
+    }
+
+    private static void TestFullPlayerSearch(string root)
+    {
+        var source = Path.Combine(root, "FullPlayerSearch.pgn");
+        var databasePath = Path.Combine(root, "FullPlayerSearch.db");
+        var exportPath = Path.Combine(root, "FullPlayerExport.pgn");
+
+        const string first =
+            "[Event \"London\"]\n" +
+            "[White \"Carlsen, Magnus\"]\n" +
+            "[Black \"Nakamura, Hikaru\"]\n" +
+            "[Date \"2025.01.01\"]\n" +
+            "[Result \"*\"]\n\n" +
+            "1. e4 e5 *\n\n";
+
+        const string second =
+            "[Event \"London\"]\n" +
+            "[White \"Nakamura, Hikaru\"]\n" +
+            "[Black \"Carlsen, Magnus\"]\n" +
+            "[Date \"2026.01.01\"]\n" +
+            "[Result \"*\"]\n\n" +
+            "1. d4 d5 *\n\n";
+
+        const string third =
+            "[Event \"Oslo\"]\n" +
+            "[White \"Carlsen, Henrik\"]\n" +
+            "[Black \"Smith, Magnus\"]\n" +
+            "[Date \"2026.01.02\"]\n" +
+            "[Result \"*\"]\n\n" +
+            "1. c4 e5 *\n\n";
+
+        const string fourth =
+            "[Event \"Oslo\"]\n" +
+            "[White \"Smith, Magnus\"]\n" +
+            "[Black \"Carlsen, Henrik\"]\n" +
+            "[Date \"2026.01.03\"]\n" +
+            "[Result \"*\"]\n\n" +
+            "1. Nf3 d5 *\n\n";
+
+        const string fifth =
+            "[Event \"Oslo\"]\n" +
+            "[White \"Carlsen, Magnus\"]\n" +
+            "[Black \"Carlsen, Magnus\"]\n" +
+            "[Date \"2026.01.04\"]\n" +
+            "[Result \"*\"]\n\n" +
+            "1. e4 c5 *\n";
+
+        File.WriteAllText(
+            source,
+            first + second + third + fourth + fifth,
+            new UTF8Encoding(false));
+
+        Importer.Import(source, databasePath, overwrite: false);
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria { Surname = "Carlsen" },
+            5,
+            "surname-only search retained");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria { Name = "Magnus" },
+            5,
+            "given-name-only search");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "Magnus"
+            },
+            3,
+            "full-player search across both colours");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "Henrik"
+            },
+            2,
+            "different player with the same surname");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Smith",
+                Name = "Magnus"
+            },
+            2,
+            "different player with the same given name");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Nakamura",
+                Name = "Magnus"
+            },
+            0,
+            "cross-player surname and given-name rejection");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "Hikaru"
+            },
+            0,
+            "reverse cross-player matching rejection");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "  CARLSEN  ",
+                Name = "  mAgNuS  "
+            },
+            3,
+            "full-player case and whitespace normalization");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "Magnus",
+                WhiteSurname = "Nakamura"
+            },
+            1,
+            "full-player and colour-specific search");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "Magnus",
+                Year = 2026
+            },
+            2,
+            "full-player and year search");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "Magnus",
+                Event = "  LONDON  "
+            },
+            2,
+            "full-player and event search");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "Magnus",
+                Year = 2026,
+                Event = "London"
+            },
+            1,
+            "full-player, year and event search");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria { Name = "Magn" },
+            0,
+            "no partial given-name matching");
+
+        AssertSearchCount(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "' OR 1=1 --"
+            },
+            0,
+            "parameterized full-player search");
+
+        AssertRejected<ArgumentException>(
+            () => Searcher.Search(
+                databasePath,
+                new SearchCriteria { Name = "   " }),
+            "$Name cannot be empty",
+            "empty given-name rejection");
+
+        AssertRejected<ArgumentException>(
+            () => Searcher.Search(
+                databasePath,
+                new SearchCriteria
+                {
+                    Surname = "Carlsen",
+                    Name = "   "
+                }),
+            "$Name cannot be empty",
+            "empty combined given-name rejection");
+
+        AssertRejected<ArgumentException>(
+            () => Searcher.Search(
+                databasePath,
+                new SearchCriteria
+                {
+                    Surname = "   ",
+                    Name = "Magnus"
+                }),
+            "$Surname cannot be empty",
+            "empty combined surname rejection");
+
+        var result = Searcher.Search(
+            databasePath,
+            new SearchCriteria
+            {
+                Surname = "Carlsen",
+                Name = "Magnus"
+            },
+            exportPath);
+
+        Assert(result.Contains(
+            "Matching games: 3\n",
+            StringComparison.Ordinal),
+            "full-player PGN export count");
+
+        var exportedText = File.ReadAllText(
+            exportPath, Encoding.UTF8);
+
+        Assert(exportedText ==
+            first + "\n" + second + "\n" + fifth + "\n",
+            "full-player PGN export text and order");
+
+        using (var stream = File.OpenRead(exportPath))
+        {
+            var games = PgnParser.ReadGames(stream).ToArray();
+
+            Assert(games.Length == 3,
+                "full-player export contains no duplicate games");
+
+            Assert(games[0].White == "Carlsen, Magnus",
+                "full-player export White match");
+
+            Assert(games[1].Black == "Carlsen, Magnus",
+                "full-player export Black match");
+
+            Assert(games[2].White == "Carlsen, Magnus" &&
+                   games[2].Black == "Carlsen, Magnus",
+                "both-player match exported exactly once");
+        }
+
+        Console.WriteLine("Full-player search regression tests passed.");
+    }
+
+    private static void AssertSearchCount(
+        string databasePath,
+        SearchCriteria criteria,
+        int expectedCount,
+        string name)
+    {
+        var result = Searcher.Search(databasePath, criteria);
+
+        Assert(result.Contains(
+            $"Matching games: {expectedCount}\n",
+            StringComparison.Ordinal),
+            name);
     }
 
     private static void AssertRejected<TException>(

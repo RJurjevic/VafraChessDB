@@ -99,12 +99,7 @@ internal static class Searcher
 
         try
         {
-            AddTextCondition(
-                command,
-                conditions,
-                criteria.Surname,
-                "(WhiteSurname = $Surname OR BlackSurname = $Surname)",
-                "$Surname");
+            AddPlayerCondition(command, conditions, criteria);
 
             AddTextCondition(
                 command,
@@ -179,6 +174,53 @@ internal static class Searcher
         {
             command.Dispose();
             throw;
+        }
+    }
+
+    private static void AddPlayerCondition(
+        SqliteCommand command,
+        List<string> conditions,
+        SearchCriteria criteria)
+    {
+        if (criteria.Surname is not null &&
+            criteria.Name is not null)
+        {
+            var surname = NameNormalizer.Normalize(criteria.Surname);
+            var name = NameNormalizer.Normalize(criteria.Name);
+
+            if (surname is null)
+                throw new ArgumentException(
+                    "Search criterion $Surname cannot be empty.");
+
+            if (name is null)
+                throw new ArgumentException(
+                    "Search criterion $Name cannot be empty.");
+
+            conditions.Add(
+                "((WhiteSurname = $Surname AND WhiteName = $Name) OR " +
+                "(BlackSurname = $Surname AND BlackName = $Name))");
+
+            command.Parameters.Add(
+                "$Surname", SqliteType.Text).Value = surname;
+
+            command.Parameters.Add(
+                "$Name", SqliteType.Text).Value = name;
+        }
+        else
+        {
+            AddTextCondition(
+                command,
+                conditions,
+                criteria.Surname,
+                "(WhiteSurname = $Surname OR BlackSurname = $Surname)",
+                "$Surname");
+
+            AddTextCondition(
+                command,
+                conditions,
+                criteria.Name,
+                "(WhiteName = $Name OR BlackName = $Name)",
+                "$Name");
         }
     }
 

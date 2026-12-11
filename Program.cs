@@ -132,6 +132,7 @@ internal static class Program
             switch (option)
             {
                 case "--surname":
+                case "--name":
                 case "--white-surname":
                 case "--white-name":
                 case "--black-surname":
@@ -190,6 +191,7 @@ internal static class Program
         var criteria = new SearchCriteria
         {
             Surname = options.GetValueOrDefault("--surname"),
+            Name = options.GetValueOrDefault("--name"),
 
             WhiteSurname = options.GetValueOrDefault("--white-surname"),
             WhiteName = options.GetValueOrDefault("--white-name"),
@@ -293,6 +295,7 @@ internal static class Program
 
             Search options:
               --surname <surname>         Either White or Black surname
+              --name <name>               Either White or Black given name
               --white-surname <surname>   White player surname
               --white-name <name>         White player given name
               --black-surname <surname>   Black player surname
@@ -304,7 +307,8 @@ internal static class Program
             Search rules:
               At least one search criterion is required.
               All supplied criteria are combined using AND.
-              --surname matches either colour.
+              --surname and --name match either colour.
+              When both are supplied, they must match the same player.
               Text comparisons are case-insensitive through normalization.
               Accents and hyphens are preserved.
               All text comparisons require an exact match.
@@ -317,6 +321,7 @@ internal static class Program
               VafraChessDB search Big2027.db --surname "Carlsen"
               VafraChessDB search Big2027.db --white-surname "Carlsen" --black-surname "Nakamura"
               VafraChessDB search Big2027.db --surname "Kazarian" --out Kazarian.pgn
+              VafraChessDB search Big2027.db --surname "Kazarian" --name "Anna Maja" --out AnnaMajaKazarian.pgn
 
             Diagnostics:
               VafraChessDB --self-test
