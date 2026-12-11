@@ -65,6 +65,7 @@ The following measurements were obtained using the imported Big Database 2027 da
 | Carlsen, Magnus | 8,541 | 49 ms |
 | White: Carlsen, Black: Nakamura | 228 | 74 ms |
 | White: Nakamura, Black: Carlsen | 217 | 78 ms |
+| White: Kortschnoj, Black: Spassky — 1948 | 1 | 43 ms |
 | All games from 2026 | 418,415 | 54 ms |
 | Given name only: Anna Maja | 1,422 | 10.058 seconds |
 
@@ -75,6 +76,7 @@ The following measurements were obtained using the imported Big Database 2027 da
 | Carlsen — Database2024 | 5,155 | 232 ms |
 | Kazarian — Big Database 2027 | 1,667 | 66 ms |
 | Kazarian, Anna Maja — Big Database 2027 | 1,422 | 64 ms |
+| Kortschnoj vs Spassky, 1948 — Big Database 2027 | 1 | 48 ms |
 
 The exported PGN files were independently verified using `cbtool`, with no reported unplayable moves or unreadable texts. Selected exported games were also successfully opened in Fritz 20.
 
@@ -544,6 +546,12 @@ The existing indexes deliberately prioritize surname and full-player searches, w
 
 VafraChessDB does not require an external database server or an Entity Framework dependency.
 
+## 📜 License
+
+VafraChessDB is released under the [MIT License](LICENSE).
+
+Copyright © 2026 Robert Jurjevic.
+
 ## 🙏 Acknowledgements
 
 VafraChessDB was designed and developed by Robert Jurjevic in collaboration with OpenAI ChatGPT, including assistance with architecture, implementation, testing, performance analysis and documentation.
@@ -553,13 +561,6 @@ Thanks to the developers and maintainers of SQLite, Microsoft.Data.Sqlite and th
 The open-source [oschess-cb-bridge](https://github.com/asavis/oschess-cb-bridge) project was used independently during ChessBase database conversion and PGN verification experiments.
 
 VafraChessDB is an independent project and is not affiliated with or endorsed by ChessBase.
-
-## 👤 Author
-
-**Robert Jurjevic**
-
-- GitHub: [RJurjevic](https://github.com/RJurjevic)
-- Website: [jurjevic.org.uk](https://www.jurjevic.org.uk/)
 
 Part of the Vafra chess software family.
 
