@@ -19,11 +19,12 @@ internal static class SelfTest
         try
         {
             TestDatabase(root);
+            TestFileSafety(root);
 
             Console.WriteLine(
                 "Self-test passed: name normalization, character encoding, " +
                 "PGN parsing, database creation, metadata preservation, " +
-                "search, PGN export and overwrite protection.");
+                "search, PGN export, overwrite protection and file safety.");
 
             return 0;
         }
@@ -419,6 +420,200 @@ internal static class SelfTest
             "temporary file cleanup");
 
         Console.WriteLine("Database overwrite protection tests passed.");
+    }
+
+    private static void TestFileSafety(string root)
+    {
+        var source = Path.Combine(root, "SafetySource.PGN");
+        var protectedPgn = Path.Combine(root, "Protected.pgn");
+        var databasePath = Path.Combine(root, "Safety.DB");
+        var unrelatedFile = Path.Combine(root, "Unrelated.db");
+        var unrelatedDatabase = Path.Combine(root, "OtherSQLite.db");
+        var invalidOutput = Path.Combine(root, "InvalidOutput.txt");
+        var validOutput = Path.Combine(root, "SafetyExport.PGN");
+
+        const string pgn =
+            "[Event \"Safety Test\"]\n" +
+            "[White \"Carlsen, Magnus\"]\n" +
+            "[Black \"Nakamura, Hikaru\"]\n" +
+            "[Date \"2026.01.01\"]\n" +
+            "[Result \"*\"]\n\n" +
+            "1. e4 e5 *\n";
+
+        File.WriteAllText(source, pgn, new UTF8Encoding(false));
+        File.WriteAllText(protectedPgn, pgn, new UTF8Encoding(false));
+        File.WriteAllText(unrelatedFile, "Unrelated file contents.");
+
+        var sourceBytes = File.ReadAllBytes(source);
+        var protectedPgnBytes = File.ReadAllBytes(protectedPgn);
+        var unrelatedFileBytes = File.ReadAllBytes(unrelatedFile);
+
+        using (var database = new SqliteDatabase(unrelatedDatabase))
+        {
+            database.Execute(
+                "CREATE TABLE Unrelated (Id INTEGER PRIMARY KEY);");
+
+            database.Execute(
+                "INSERT INTO Unrelated (Id) VALUES (1);");
+        }
+
+        var unrelatedDatabaseBytes =
+            File.ReadAllBytes(unrelatedDatabase);
+
+        AssertRejected<ArgumentException>(
+            () => Importer.Import(
+                source, protectedPgn, overwrite: true),
+            "extension",
+            "original PGN protected against database import");
+
+        AssertRejected<ArgumentException>(
+            () => Importer.Import(
+                source, source, overwrite: true),
+            "extension",
+            "source PGN protected against self-overwrite");
+
+        AssertRejected<ArgumentException>(
+            () => Importer.Import(
+                unrelatedFile, databasePath, overwrite: false),
+            "extension",
+            "invalid PGN source extension");
+
+        Assert(!File.Exists(databasePath),
+            "invalid import does not create database");
+
+        AssertRejected<InvalidOperationException>(
+            () => Importer.Import(
+                source, unrelatedFile, overwrite: true),
+            "Refusing to overwrite",
+            "unrelated file overwrite protection");
+
+        AssertRejected<InvalidOperationException>(
+            () => Importer.Import(
+                source, unrelatedDatabase, overwrite: true),
+            "Refusing to overwrite",
+            "unrelated SQLite database overwrite protection");
+
+        Assert(File.ReadAllBytes(unrelatedFile)
+            .SequenceEqual(unrelatedFileBytes),
+            "unrelated file byte preservation");
+
+        Assert(File.ReadAllBytes(unrelatedDatabase)
+            .SequenceEqual(unrelatedDatabaseBytes),
+            "unrelated SQLite database byte preservation");
+
+        Importer.Import(source, databasePath, overwrite: false);
+
+        Assert(File.Exists(databasePath),
+            "uppercase import extensions accepted");
+
+        var originalDatabaseBytes =
+            File.ReadAllBytes(databasePath);
+
+        var criteria = new SearchCriteria
+        {
+            Surname = "Carlsen"
+        };
+
+        AssertRejected<ArgumentException>(
+            () => DatabaseInfo.Read(source),
+            "extension",
+            "invalid database information extension");
+
+        AssertRejected<ArgumentException>(
+            () => Searcher.Search(source, criteria),
+            "extension",
+            "invalid search database extension");
+
+        AssertRejected<ArgumentException>(
+            () => Searcher.Search(
+                databasePath, criteria, databasePath),
+            "extension",
+            "database protected against PGN export");
+
+        AssertRejected<ArgumentException>(
+            () => Searcher.Search(
+                databasePath, criteria, invalidOutput),
+            "extension",
+            "invalid PGN output extension");
+
+        Assert(!File.Exists(invalidOutput),
+            "invalid export does not create output");
+
+        AssertRejected<InvalidOperationException>(
+            () => Searcher.Search(
+                databasePath, criteria, protectedPgn),
+            "already exists",
+            "existing PGN export destination protection");
+
+        AssertRejected<InvalidOperationException>(
+            () => Searcher.Search(
+                databasePath, criteria, source),
+            "already exists",
+            "original source PGN export protection");
+
+        Assert(File.ReadAllBytes(databasePath)
+            .SequenceEqual(originalDatabaseBytes),
+            "database byte preservation after rejected exports");
+
+        var result = Searcher.Search(
+            databasePath, criteria, validOutput);
+
+        Assert(File.Exists(validOutput),
+            "uppercase PGN output extension accepted");
+
+        Assert(result.Contains(
+            "Matching games: 1\n",
+            StringComparison.Ordinal),
+            "valid search and export after rejected operations");
+
+        Importer.Import(source, databasePath, overwrite: true);
+
+        using (var database = new SqliteDatabase(
+            databasePath, readOnly: true))
+        {
+            database.RequireSchema();
+
+            Assert(database.Count(
+                "SELECT COUNT(*) FROM Games;") == 1,
+                "recognized database replacement permitted");
+        }
+
+        Assert(File.ReadAllBytes(source)
+            .SequenceEqual(sourceBytes),
+            "original source PGN byte preservation");
+
+        Assert(File.ReadAllBytes(protectedPgn)
+            .SequenceEqual(protectedPgnBytes),
+            "protected PGN byte preservation");
+
+        Assert(!Directory.EnumerateFiles(root)
+            .Any(path => Path.GetFileName(path).Contains(
+                ".tmp.", StringComparison.Ordinal)),
+            "file safety temporary file cleanup");
+
+        Console.WriteLine("File safety regression tests passed.");
+    }
+
+    private static void AssertRejected<TException>(
+        Action action,
+        string expectedMessage,
+        string name)
+        where TException : Exception
+    {
+        var rejected = false;
+
+        try
+        {
+            action();
+        }
+        catch (TException ex)
+        {
+            rejected = ex.Message.Contains(
+                expectedMessage,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert(rejected, name);
     }
 
     private static void TestNameNormalization()

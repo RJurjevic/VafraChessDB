@@ -12,8 +12,8 @@ internal static class Importer
         string databasePath,
         bool overwrite)
     {
-        var source = Path.GetFullPath(sourcePath);
-        var destination = Path.GetFullPath(databasePath);
+        var source = FilePathValidator.RequirePgnPath(sourcePath);
+        var destination = FilePathValidator.RequireDatabasePath(databasePath);
 
         if (!File.Exists(source))
             throw new FileNotFoundException(
@@ -26,14 +26,7 @@ internal static class Importer
                 "The database path cannot also be the PGN input path.");
         }
 
-        if (File.Exists(destination) && !overwrite)
-        {
-            throw new InvalidOperationException(
-                "The destination database already exists. " +
-                "Use --overwrite to replace it.");
-        }
-
-        EnsureNoDestinationSidecars(destination);
+        EnsureDestinationCanBeReplaced(destination, overwrite);
 
         Directory.CreateDirectory(
             Path.GetDirectoryName(destination)!);
@@ -116,7 +109,7 @@ internal static class Importer
 
             Console.Error.WriteLine("Publishing completed database...");
 
-            EnsureNoDestinationSidecars(destination);
+            EnsureDestinationCanBeReplaced(destination, overwrite);
 
             File.Move(
                 temporaryDatabase,
@@ -150,6 +143,45 @@ internal static class Importer
             DeleteTemporaryFile(temporaryDatabase + "-journal");
             DeleteTemporaryFile(temporaryDatabase + "-wal");
             DeleteTemporaryFile(temporaryDatabase + "-shm");
+        }
+    }
+
+    private static void EnsureDestinationCanBeReplaced(
+        string destination,
+        bool overwrite)
+    {
+        EnsureNoDestinationSidecars(destination);
+
+        if (!File.Exists(destination))
+            return;
+
+        if (!overwrite)
+        {
+            throw new InvalidOperationException(
+                "The destination database already exists. " +
+                "Use --overwrite to replace it.");
+        }
+
+        try
+        {
+            using var database = new SqliteDatabase(
+                destination, readOnly: true);
+
+            database.RequireSchema();
+
+            using var command = database.CreateCommand(
+                "SELECT GameId, White, WhiteSurname, WhiteName, " +
+                "Black, BlackSurname, BlackName, Year, Event, " +
+                "EventNormalized, PGN FROM Games LIMIT 0;");
+
+            using var reader = command.ExecuteReader();
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                "Refusing to overwrite a file that is not a recognized " +
+                $"VafraChessDB database: {destination}",
+                ex);
         }
     }
 

@@ -6,7 +6,7 @@ internal static class DatabaseInfo
 {
     public static string Read(string path)
     {
-        var databasePath = Path.GetFullPath(path);
+        var databasePath = FilePathValidator.RequireDatabasePath(path);
 
         if (!File.Exists(databasePath))
             throw new FileNotFoundException(

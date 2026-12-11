@@ -12,7 +12,7 @@ internal static class Searcher
         SearchCriteria criteria,
         string? outputPath = null)
     {
-        var path = Path.GetFullPath(databasePath);
+        var path = FilePathValidator.RequireDatabasePath(databasePath);
 
         if (!File.Exists(path))
             throw new FileNotFoundException(
@@ -26,7 +26,7 @@ internal static class Searcher
 
         if (outputPath is not null)
         {
-            destination = Path.GetFullPath(outputPath);
+            destination = FilePathValidator.RequirePgnPath(outputPath);
 
             if (string.Equals(path, destination,
                 StringComparison.OrdinalIgnoreCase))
