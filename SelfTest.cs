@@ -10,52 +10,415 @@ internal static class SelfTest
         TestPgnEncoding();
         TestPgnParser();
 
-        var root = Path.Combine(Path.GetTempPath(), "VafraChessDB-selftest-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(
+            Path.GetTempPath(),
+            "VafraChessDB-selftest-" + Guid.NewGuid().ToString("N"));
+
         Directory.CreateDirectory(root);
+
         try
         {
-            var pgn = Path.Combine(root, "sample.pgn");
-            var db = Path.Combine(root, "sample.db");
-            const string input = "[Event \"Test \\\"event\\\"\"]\r\n[White \"A. Player\"]\r\n[Black \"B. Player\"]\r\n[Result \"1-0\"]\r\n[Custom \"café\\\\x\"]\r\n\r\n1. e4 {comment} e5 (1... c5) 2. Nf3 -- 1-0\r\n\r\n[Event \"Second\"]\r\n[Result \"*\"]\r\n\r\n1. d4 *\r\n";
-            File.WriteAllText(pgn, input, new UTF8Encoding(false));
-            var output = Importer.Import(pgn, db, false);
-            Assert(output.Contains("Imported 2 games", StringComparison.Ordinal), "expected two games to be imported");
-            using (var database = new SqliteDatabase(db, readOnly: true))
-            {
-                database.RequireSchema();
-                Assert(database.Count("SELECT COUNT(*) FROM Games;") == 2, "game count");
-                Assert(database.Count("SELECT COUNT(*) FROM GameTags;") == 7, "tag count");
-                Assert(database.Count("SELECT COUNT(*) FROM GameTags WHERE TagName='Custom' AND TagValue='café\\x';") == 1, "escaped UTF-8 tag value");
-                Assert(database.Count("SELECT COUNT(*) FROM Games WHERE RawPgn LIKE '%(1... c5)%' AND RawPgn LIKE '%--%';") == 1, "raw PGN must preserve variations and null moves");
-                Assert(database.Count("SELECT COUNT(*) FROM Games WHERE instr(RawPgn, char(13)||char(10)) > 0;") == 2, "raw PGN must preserve CRLF line endings");
-            }
-            Assert(Importer.Import(pgn, db, false).StartsWith("Skipped unchanged", StringComparison.Ordinal), "same source must be idempotent");
+            TestDatabase(root);
 
-            var originalTimestamp = File.GetLastWriteTimeUtc(pgn);
-            File.WriteAllText(pgn, input.Replace("Test", "Best", StringComparison.Ordinal), new UTF8Encoding(false));
-            File.SetLastWriteTimeUtc(pgn, originalTimestamp);
-            var sameStatsRefused = false;
-            try { Importer.Import(pgn, db, false); } catch (InvalidOperationException) { sameStatsRefused = true; }
-            Assert(sameStatsRefused, "SHA-256 must detect a changed source with unchanged size and timestamp");
+            Console.WriteLine(
+                "Self-test passed: name normalization, character encoding, " +
+                "PGN parsing, database creation, metadata preservation, " +
+                "search, PGN export and overwrite protection.");
 
-            File.WriteAllText(pgn, "[Event \"Replacement\"]\n[White \"C\"]\n\n1. c4 *\n", new UTF8Encoding(false));
-            var refused = false;
-            try { Importer.Import(pgn, db, false); } catch (InvalidOperationException) { refused = true; }
-            Assert(refused, "changed source requires explicit replacement");
-            Importer.Import(pgn, db, true);
-            using (var database = new SqliteDatabase(db, readOnly: true))
-            {
-                Assert(database.Count("SELECT COUNT(*) FROM Games;") == 1, "replacement must be atomic and replace old games");
-                Assert(database.Count("SELECT COUNT(*) FROM Games WHERE Event='Replacement';") == 1, "replacement metadata");
-            }
-
-            Console.WriteLine("Self-test passed: name normalization, character encoding, PGN parsing, raw PGN preservation, ordered tags, idempotence, and safe replacement.");
             return 0;
         }
         finally
         {
-            try { Directory.Delete(root, recursive: true); } catch { }
+            Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void TestDatabase(string root)
+    {
+        var source = Path.Combine(root, "Test.pgn");
+        var databasePath = Path.Combine(root, "Test.db");
+        var exportPath = Path.Combine(root, "Export.pgn");
+        var emptySource = Path.Combine(root, "Empty.pgn");
+        var replacementSource = Path.Combine(root, "Replacement.pgn");
+
+        const string first =
+            "[Event \"Zürich Open\"]\r\n" +
+            "[White \"Carlsen, Magnus\"]\r\n" +
+            "[Black \"Nakamura, Hikaru\"]\r\n" +
+            "[Date \"2025.01.01\"]\r\n" +
+            "[Result \"1-0\"]\r\n\r\n" +
+            "1. e4 e5 {café} (1... c5) 1-0\r\n\r\n";
+
+        const string second =
+            "[Event \"London\"]\n" +
+            "[White \"Kazarian, Anna-Maja\"]\n" +
+            "[Black \"Carlsen, Magnus\"]\n" +
+            "[Date \"2026.??.??\"]\n" +
+            "[Result \"*\"]\n\n" +
+            "1. d4 Nf6 *\n\n";
+
+        const string third =
+            "[Event \"Zürich Open\"]\n" +
+            "[White \"Jurjević, Robert\"]\n" +
+            "[Black \"Kazarian, Anna-Maja\"]\n" +
+            "[Date \"????.??.??\"]\n" +
+            "[Result \"*\"]\n\n" +
+            "1. e4 *\n";
+
+        File.WriteAllText(
+            source,
+            first + second + third,
+            new UTF8Encoding(false));
+
+        var importResult = Importer.Import(
+            source, databasePath, overwrite: false);
+
+        Assert(File.Exists(databasePath),
+            "database creation");
+
+        Assert(importResult.Contains("Games: 3\n",
+            StringComparison.Ordinal),
+            "import game count");
+
+        Assert(importResult.Contains(
+            "Windows-1252 fallback games: 0",
+            StringComparison.Ordinal),
+            "import encoding fallback count");
+
+        using (var database = new SqliteDatabase(
+            databasePath, readOnly: true))
+        {
+            database.RequireSchema();
+
+            Assert(database.Count(
+                "PRAGMA application_id;") ==
+                DatabaseSchema.ApplicationId,
+                "database application ID");
+
+            Assert(database.Count(
+                "PRAGMA user_version;") ==
+                DatabaseSchema.SchemaVersion,
+                "database schema version");
+
+            Assert(database.Count(
+                """
+            SELECT COUNT(*)
+            FROM sqlite_master
+            WHERE type = 'table'
+              AND name NOT LIKE 'sqlite_%';
+            """) == 1,
+                "single-table database schema");
+
+            Assert(database.Count(
+                "SELECT COUNT(*) FROM pragma_table_info('Games');") == 11,
+                "Games table column count");
+
+            Assert(database.Count(
+                "SELECT COUNT(*) FROM pragma_index_list('Games');") == 4,
+                "Games table index count");
+
+            Assert(database.Count(
+                "SELECT COUNT(*) FROM Games;") == 3,
+                "database game count");
+
+            Assert(database.Count(
+                """
+            SELECT COUNT(*)
+            FROM Games
+            WHERE GameId = 1
+              AND White = 'Carlsen, Magnus'
+              AND WhiteSurname = 'carlsen'
+              AND WhiteName = 'magnus'
+              AND Black = 'Nakamura, Hikaru'
+              AND BlackSurname = 'nakamura'
+              AND BlackName = 'hikaru'
+              AND Year = 2025
+              AND Event = 'Zürich Open'
+              AND EventNormalized = 'zürich open';
+            """) == 1,
+                "original and normalized metadata");
+
+            Assert(database.Count(
+                """
+            SELECT COUNT(*)
+            FROM Games
+            WHERE GameId = 3
+              AND WhiteSurname = 'jurjević'
+              AND Year IS NULL;
+            """) == 1,
+                "accented surname and nullable year");
+
+            using var command = database.CreateCommand(
+                "SELECT PGN FROM Games ORDER BY GameId;");
+
+            using var reader = command.ExecuteReader();
+
+            Assert(reader.Read() && reader.GetString(0) == first,
+                "first stored PGN");
+
+            Assert(reader.Read() && reader.GetString(0) == second,
+                "second stored PGN");
+
+            Assert(reader.Read() && reader.GetString(0) == third,
+                "third stored PGN");
+
+            Assert(!reader.Read(),
+                "no additional stored games");
+        }
+
+        Console.WriteLine("Database creation and metadata tests passed.");
+
+        var info = DatabaseInfo.Read(databasePath);
+
+        Assert(info.Contains("Games: 3\n",
+            StringComparison.Ordinal),
+            "database information game count");
+
+        Assert(info.Contains("Schema version: 2\n",
+            StringComparison.Ordinal),
+            "database information schema version");
+
+        var result = Searcher.Search(
+            databasePath,
+            new SearchCriteria { Surname = "  CARLSEN  " });
+
+        Assert(result.Contains("Matching games: 2\n",
+            StringComparison.Ordinal),
+            "general surname search");
+
+        result = Searcher.Search(
+            databasePath,
+            new SearchCriteria
+            {
+                WhiteSurname = "Carlsen",
+                WhiteName = "Magnus",
+                BlackSurname = "Nakamura",
+                BlackName = "Hikaru",
+                Year = 2025
+            });
+
+        Assert(result.Contains("Matching games: 1\n",
+            StringComparison.Ordinal),
+            "combined player and year search");
+
+        result = Searcher.Search(
+            databasePath,
+            new SearchCriteria { Event = "  ZÜRICH OPEN  " });
+
+        Assert(result.Contains("Matching games: 2\n",
+            StringComparison.Ordinal),
+            "normalized event search");
+
+        result = Searcher.Search(
+            databasePath,
+            new SearchCriteria { Surname = "Jurjević" });
+
+        Assert(result.Contains("Matching games: 1\n",
+            StringComparison.Ordinal),
+            "accented surname search");
+
+        result = Searcher.Search(
+            databasePath,
+            new SearchCriteria { Surname = "Jurjevic" });
+
+        Assert(result.Contains("Matching games: 0\n",
+            StringComparison.Ordinal),
+            "accent-sensitive exact search");
+
+        result = Searcher.Search(
+            databasePath,
+            new SearchCriteria { Surname = "Carls" });
+
+        Assert(result.Contains("Matching games: 0\n",
+            StringComparison.Ordinal),
+            "no partial surname matching");
+
+        result = Searcher.Search(
+            databasePath,
+            new SearchCriteria { Surname = "' OR 1=1 --" });
+
+        Assert(result.Contains("Matching games: 0\n",
+            StringComparison.Ordinal),
+            "parameterized search");
+
+        Console.WriteLine("Database information and search tests passed.");
+
+        result = Searcher.Search(
+            databasePath,
+            new SearchCriteria { Surname = "Carlsen" },
+            exportPath);
+
+        Assert(File.Exists(exportPath),
+            "PGN export creation");
+
+        Assert(result.Contains("Matching games: 2\n",
+            StringComparison.Ordinal),
+            "PGN export game count");
+
+        var exportedText = File.ReadAllText(
+            exportPath, Encoding.UTF8);
+
+        Assert(exportedText == first + "\n" + second + "\n",
+            "PGN export text and order");
+
+        using (var stream = File.OpenRead(exportPath))
+        {
+            var exportedGames = PgnParser.ReadGames(stream).ToArray();
+
+            Assert(exportedGames.Length == 2,
+                "exported PGN parsing");
+
+            Assert(exportedGames[0].White == "Carlsen, Magnus",
+                "first exported game");
+
+            Assert(exportedGames[1].Black == "Carlsen, Magnus",
+                "second exported game");
+        }
+
+        var rejected = false;
+
+        try
+        {
+            Searcher.Search(
+                databasePath,
+                new SearchCriteria { Surname = "Carlsen" },
+                exportPath);
+        }
+        catch (InvalidOperationException)
+        {
+            rejected = true;
+        }
+
+        Assert(rejected,
+            "existing PGN output protection");
+
+        Assert(File.ReadAllText(exportPath, Encoding.UTF8) == exportedText,
+            "existing PGN output preservation");
+
+        Console.WriteLine("PGN export tests passed.");
+
+        var originalDatabase = File.ReadAllBytes(databasePath);
+
+        rejected = false;
+
+        try
+        {
+            Importer.Import(source, databasePath, overwrite: false);
+        }
+        catch (InvalidOperationException)
+        {
+            rejected = true;
+        }
+
+        Assert(rejected,
+            "existing database overwrite protection");
+
+        Assert(File.ReadAllBytes(databasePath)
+            .SequenceEqual(originalDatabase),
+            "existing database byte preservation");
+
+        File.WriteAllText(
+            emptySource, string.Empty, new UTF8Encoding(false));
+
+        rejected = false;
+
+        try
+        {
+            Importer.Import(emptySource, databasePath, overwrite: true);
+        }
+        catch (InvalidOperationException)
+        {
+            rejected = true;
+        }
+
+        Assert(rejected,
+            "empty replacement import rejection");
+
+        Assert(File.ReadAllBytes(databasePath)
+            .SequenceEqual(originalDatabase),
+            "failed replacement database preservation");
+
+        File.WriteAllText(
+            replacementSource, third, new UTF8Encoding(false));
+
+        string[] sidecarSuffixes = ["-journal", "-wal", "-shm"];
+
+        foreach (var suffix in sidecarSuffixes)
+        {
+            var sidecarPath = databasePath + suffix;
+
+            byte[] sidecarContents = [0x12, 0x34, 0x56, 0x78];
+
+            File.WriteAllBytes(sidecarPath, sidecarContents);
+
+            try
+            {
+                rejected = false;
+
+                try
+                {
+                    Importer.Import(
+                        replacementSource,
+                        databasePath,
+                        overwrite: true);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    rejected = ex.Message.StartsWith(
+                        "Destination database sidecar file exists:",
+                        StringComparison.Ordinal);
+                }
+
+                Assert(rejected,
+                    $"destination {suffix} protection");
+
+                Assert(File.ReadAllBytes(databasePath)
+                    .SequenceEqual(originalDatabase),
+                    $"database preservation with {suffix}");
+
+                Assert(File.Exists(sidecarPath),
+                    $"destination {suffix} file preservation");
+
+                Assert(File.ReadAllBytes(sidecarPath)
+                    .SequenceEqual(sidecarContents),
+                    $"destination {suffix} content preservation");
+            }
+            finally
+            {
+                File.Delete(sidecarPath);
+            }
+        }
+
+        Console.WriteLine("Database sidecar protection tests passed.");
+
+        Importer.Import(
+            replacementSource, databasePath, overwrite: true);
+
+        using (var database = new SqliteDatabase(
+            databasePath, readOnly: true))
+        {
+            database.RequireSchema();
+
+            Assert(database.Count(
+                "SELECT COUNT(*) FROM Games;") == 1,
+                "successful database replacement");
+
+            Assert(database.Count(
+                """
+            SELECT COUNT(*)
+            FROM Games
+            WHERE GameId = 1
+              AND WhiteSurname = 'jurjević';
+            """) == 1,
+                "replacement metadata and local game ID");
+        }
+
+        Assert(!Directory.EnumerateFiles(root)
+            .Any(path => Path.GetFileName(path).Contains(
+                ".tmp.", StringComparison.Ordinal)),
+            "temporary file cleanup");
+
+        Console.WriteLine("Database overwrite protection tests passed.");
     }
 
     private static void TestNameNormalization()

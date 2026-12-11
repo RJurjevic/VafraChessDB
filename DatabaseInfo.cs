@@ -1,19 +1,45 @@
+using System.Globalization;
+
 namespace VafraChessDB;
 
 internal static class DatabaseInfo
 {
     public static string Read(string path)
     {
-        var db = new SqliteDatabase(Path.GetFullPath(path), readOnly: true);
-        try
-        {
-            db.RequireSchema();
-            var sources = db.Count("SELECT COUNT(*) FROM ImportSources;");
-            var games = db.Count("SELECT COUNT(*) FROM Games;");
-            var tags = db.Count("SELECT COUNT(*) FROM GameTags;");
-            var size = new FileInfo(path).Length;
-            return $"VafraChessDB schema {SqliteDatabase.SchemaVersion}\nSources: {sources:N0}\nGames: {games:N0}\nTags: {tags:N0}\nFile size: {size:N0} bytes";
-        }
-        finally { db.Dispose(); }
+        var databasePath = Path.GetFullPath(path);
+
+        if (!File.Exists(databasePath))
+            throw new FileNotFoundException(
+                "Database was not found.", databasePath);
+
+        using var database = new SqliteDatabase(
+            databasePath, readOnly: true);
+
+        database.RequireSchema();
+
+        var gameCount = database.Count(
+            "SELECT COUNT(*) FROM Games;");
+
+        using var command = database.CreateCommand(
+            "SELECT sqlite_version();");
+
+        var sqliteVersion = command.ExecuteScalar() as string
+            ?? "Unknown";
+
+        var databaseSize = new FileInfo(databasePath).Length;
+
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            "VafraChessDB database information\n" +
+            "Database: {0}\n" +
+            "Schema version: {1}\n" +
+            "SQLite version: {2}\n" +
+            "Games: {3:N0}\n" +
+            "Database size: {4:N0} bytes",
+            databasePath,
+            SqliteDatabase.SchemaVersion,
+            sqliteVersion,
+            gameCount,
+            databaseSize);
     }
 }
